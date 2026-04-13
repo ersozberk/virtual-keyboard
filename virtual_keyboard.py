@@ -2,155 +2,141 @@ import cv2
 import mediapipe as mp
 import time
 import math
+import pyautogui
 
-cap = cv2.VideoCapture(0)
+class HandTracker:
+    def __init__(self, max_hands=1, detection_con=0.7):
+        self.mp_hands = mp.solutions.hands
+        self.hands = self.mp_hands.Hands(max_num_hands=max_hands, min_detection_confidence=detection_con)
+        self.mp_draw = mp.solutions.drawing_utils
 
-mp_hands = mp.solutions.hands
-hands = mp_hands.Hands(max_num_hands=1)
-mp_draw = mp.solutions.drawing_utils
+    def find_hands(self, frame):
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        results = self.hands.process(rgb_frame)
+        return results
 
-# Keyboard layout (CAPS added)
-keys = [
-    ["Q","W","E","R","T","Y","U","I","O","P"],
-    ["A","S","D","F","G","H","J","K","L","ENTER"],
-    ["Z","X","C","V","B","N","M","BACK","SHIFT"],
-    ["CAPS","SPACE"]
-]
+    def get_pointer_positions(self, hand_landmarks, w, h):
+        # İşaret parmağı ucu (8) ve Başparmak ucu (4)
+        index_finger = hand_landmarks.landmark[8]
+        thumb = hand_landmarks.landmark[4]
+        return (int(index_finger.x * w), int(index_finger.y * h)), \
+               (int(thumb.x * w), int(thumb.y * h))
 
-final_text = ""
-last_press_time = 0
-press_delay = 0.7
+class VirtualKeyboard:
+    def __init__(self):
+        self.keys = [
+            ["Q","W","E","R","T","Y","U","I","O","P"],
+            ["A","S","D","F","G","H","J","K","L","ENTER"],
+            ["Z","X","C","V","B","N","M","BACK","SHIFT"],
+            ["CAPS","SPACE"]
+        ]
+        self.shift_on = False
+        self.caps_on = False
+        self.last_press_time = 0
+        self.press_delay = 0.6  # Tıklama hızı
 
-shift_on = False
-caps_on = False
+    def draw(self, frame, pointer_pos):
+        h, w, _ = frame.shape
+        max_keys = 10
+        key_w = w // (max_keys + 2)
+        key_h = key_w
+        start_x = (w - key_w * max_keys) // 2
+        start_y = int(h * 0.45)
 
-def distance(x1, y1, x2, y2):
-    return math.hypot(x2 - x1, y2 - y1)
+        clicked_key = None
 
-while True:
-    success, frame = cap.read()
-    if not success:
-        break
-
-    frame = cv2.flip(frame, 1)
-    h, w, _ = frame.shape
-    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    result = hands.process(rgb)
-
-    # Auto-scale keyboard
-    max_keys = 10
-    key_w = w // (max_keys + 2)
-    key_h = key_w
-    start_x = (w - key_w * max_keys) // 2
-    start_y = int(h * 0.45)
-
-    def draw_keyboard():
-        for i, row in enumerate(keys):
+        for i, row in enumerate(self.keys):
             for j, key in enumerate(row):
+                # Tuş boyutlandırma mantığı
                 if key == "SPACE":
-                    x = start_x + key_w
-                    y = start_y + i * key_h
-                    width = key_w * 4
+                    x, y, width = start_x + key_w, start_y + i * key_h, key_w * 4
                 elif key == "CAPS":
-                    x = start_x
-                    y = start_y + i * key_h
-                    width = key_w
+                    x, y, width = start_x, start_y + i * key_h, key_w
                 else:
-                    x = start_x + j * key_w
-                    y = start_y + i * key_h
-                    width = key_w
+                    x, y, width = start_x + j * key_w, start_y + i * key_h, key_w
 
-                color = (255, 0, 255)
-                if key == "SHIFT" and shift_on:
+                # Hover (Üzerine gelme) efekti
+                is_hover = x < pointer_pos[0] < x + width and y < pointer_pos[1] < y + key_h
+                color = (200, 200, 200) if is_hover else (255, 0, 255)
+                
+                # Özel tuş renkleri
+                if (key == "SHIFT" and self.shift_on) or (key == "CAPS" and self.caps_on):
                     color = (0, 255, 0)
-                if key == "CAPS" and caps_on:
-                    color = (255, 255, 0)
 
-                cv2.rectangle(frame, (x, y), (x + width, y + key_h), color, 2)
+                cv2.rectangle(frame, (x, y), (x + width, y + key_h), color, -1 if is_hover else 2)
+                text_color = (0, 0, 0) if is_hover else (255, 255, 255)
                 cv2.putText(frame, key, (x + 5, y + int(key_h * 0.7)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                            (255, 255, 255), 1)
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, text_color, 1)
 
-    def get_key(ix, iy):
-        for i, row in enumerate(keys):
-            for j, key in enumerate(row):
-                if key == "SPACE":
-                    x = start_x + key_w
-                    y = start_y + i * key_h
-                    width = key_w * 4
-                elif key == "CAPS":
-                    x = start_x
-                    y = start_y + i * key_h
-                    width = key_w
-                else:
-                    x = start_x + j * key_w
-                    y = start_y + i * key_h
-                    width = key_w
+                if is_hover:
+                    clicked_key = key
 
-                if x < ix < x + width and y < iy < y + key_h:
-                    return key
-        return None
+        return frame, clicked_key
 
-    draw_keyboard()
+def main():
+    cap = cv2.VideoCapture(0)
+    tracker = HandTracker()
+    keyboard = VirtualKeyboard()
+    final_text = ""
 
-    if result.multi_hand_landmarks:
-        for hand in result.multi_hand_landmarks:
-            lm = hand.landmark
-            ix, iy = int(lm[8].x * w), int(lm[8].y * h)
-            tx, ty = int(lm[4].x * w), int(lm[4].y * h)
+    while cap.isOpened():
+        success, frame = cap.read()
+        if not success: break
 
-            cv2.circle(frame, (ix, iy), 6, (0, 255, 0), -1)
+        frame = cv2.flip(frame, 1)
+        h, w, _ = frame.shape
+        results = tracker.find_hands(frame)
+        
+        pointer_pos = (0, 0)
+        if results.multi_hand_landmarks:
+            for hand_lms in results.multi_hand_landmarks:
+                index_pos, thumb_pos = tracker.get_pointer_positions(hand_lms, w, h)
+                pointer_pos = index_pos
+                tracker.mp_draw.draw_landmarks(frame, hand_lms, tracker.mp_hands.HAND_CONNECTIONS)
+                
+                # Tıklama kontrolü (İşaret ve başparmak arası mesafe)
+                dist = math.hypot(index_pos[0] - thumb_pos[0], index_pos[1] - thumb_pos[1])
+                cv2.circle(frame, index_pos, 10, (0, 255, 0), cv2.FILLED)
 
-            key = get_key(ix, iy)
-            d = distance(ix, iy, tx, ty)
-            current_time = time.time()
+                # Klavye etkileşimi
+                frame, current_key = keyboard.draw(frame, pointer_pos)
+                
+                if current_key and dist < 30:
+                    current_time = time.time()
+                    if current_time - keyboard.last_press_time > keyboard.press_delay:
+                        # İşletim sistemine tuş gönder
+                        if current_key == "SPACE": 
+                            pyautogui.press("space")
+                            final_text += " "
+                        elif current_key == "BACK": 
+                            pyautogui.press("backspace")
+                            final_text = final_text[:-1]
+                        elif current_key == "ENTER": 
+                            pyautogui.press("enter")
+                            final_text += "\n"
+                        elif current_key == "SHIFT": 
+                            keyboard.shift_on = True
+                        elif current_key == "CAPS": 
+                            keyboard.caps_on = not keyboard.caps_on
+                        else:
+                            char = current_key.upper() if (keyboard.shift_on or keyboard.caps_on) else current_key.lower()
+                            pyautogui.write(char)
+                            final_text += char
+                            keyboard.shift_on = False
+                        
+                        keyboard.last_press_time = current_time
+        else:
+            frame, _ = keyboard.draw(frame, pointer_pos)
 
-            if key and d < 25 and current_time - last_press_time > press_delay:
-                if key == "SPACE":
-                    final_text += " "
-                elif key == "BACK":
-                    final_text = final_text[:-1]
-                elif key == "ENTER":
-                    final_text += "\n"
-                elif key == "SHIFT":
-                    shift_on = True
-                elif key == "CAPS":
-                    caps_on = not caps_on
-                else:
-                    if shift_on or caps_on:
-                        final_text += key.upper()
-                    else:
-                        final_text += key.lower()
-                    shift_on = False
+        # Görsel Metin Kutusu
+        cv2.rectangle(frame, (20, 20), (w - 20, 80), (50, 50, 50), -1)
+        cv2.putText(frame, final_text[-30:], (30, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
 
-                last_press_time = current_time
+        cv2.imshow("Senior Virtual Keyboard", frame)
+        if cv2.waitKey(1) & 0xFF == ord('q'): break
 
-            mp_draw.draw_landmarks(frame, hand, mp_hands.HAND_CONNECTIONS)
+    cap.release()
+    cv2.destroyAllWindows()
 
-    # Text box
-    cv2.rectangle(frame, (20, 20), (w - 20, 110), (0, 255, 255), 2)
-    y_text = 60
-    for line in final_text.split("\n")[-2:]:
-        cv2.putText(frame, line, (30, y_text),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7,
-                    (255, 255, 255), 2)
-        y_text += 30
-
-    # Status indicators
-    cv2.putText(frame, f"SHIFT: {'ON' if shift_on else 'OFF'}",
-                (w - 200, 140),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6,
-                (0, 255, 0) if shift_on else (0, 0, 255), 2)
-
-    cv2.putText(frame, f"CAPS: {'ON' if caps_on else 'OFF'}",
-                (w - 200, 165),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6,
-                (255, 255, 0) if caps_on else (0, 0, 255), 2)
-
-    cv2.imshow("Virtual Keyboard - Hand Gesture", frame)
-
-    if cv2.waitKey(1) & 0xFF == ord('q'):
-        break
-
-cap.release()
-cv2.destroyAllWindows()
+if __name__ == "__main__":
+    main()
